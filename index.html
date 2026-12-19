@@ -552,6 +552,12 @@
   .prog-save-bar{position:sticky;bottom:0;background:var(--bg);padding:14px 0;border-top:1px solid var(--border-soft);display:flex;gap:12px;align-items:center;flex-wrap:wrap;margin-top:8px;}
   .prog-save-msg{font-size:13px;color:var(--gold);display:none;}
   .prog-save-msg.show{display:inline;}
+  .admin-toast{position:fixed;left:50%;bottom:28px;transform:translate(-50%,20px);z-index:100000;min-width:260px;max-width:92vw;padding:14px 22px;border-radius:14px;font-size:14.5px;line-height:1.5;font-weight:600;color:#fff;box-shadow:0 12px 40px rgba(0,0,0,.38);opacity:0;pointer-events:none;transition:opacity .25s,transform .25s;direction:ltr;text-align:center;}
+  .admin-toast.show{opacity:1;transform:translate(-50%,0);pointer-events:auto;cursor:pointer;}
+  .admin-toast.ok{background:#1E7A46;}
+  .admin-toast.err{background:#B3261E;}
+  .admin-toast .ar{display:block;direction:rtl;font-weight:600;font-size:14.5px;margin-top:3px;}
+  .admin-toast small{display:block;margin-top:6px;font-size:12px;font-weight:400;opacity:.9;word-break:break-word;}
   .prog-empty-msg{font-size:12.5px;color:var(--ink-faint);padding:10px 0;}
   @media (max-width:640px){.prog-grid-2{grid-template-columns:1fr;}}
 
@@ -1407,6 +1413,39 @@
 (function(){
   var programOverrides = {};
   var progDraft = null;
+  var programsLoadError = null;
+  var adminToastTimer = null;
+  function adminNotify(ok, it, ar, detail){
+    var el = document.getElementById('adminToast');
+    if(!el){
+      el = document.createElement('div');
+      el.id = 'adminToast';
+      el.setAttribute('role', 'status');
+      el.addEventListener('click', function(){ el.classList.remove('show'); });
+      document.body.appendChild(el);
+    }
+    el.className = 'admin-toast ' + (ok ? 'ok' : 'err');
+    el.innerHTML = (ok ? '✓ ' : '✗ ') + escapeHtml(it) + '<span class="ar">' + escapeHtml(ar) + '</span>' + (detail ? '<small>' + escapeHtml(detail) + '</small>' : '');
+    void el.offsetWidth;
+    el.classList.add('show');
+    clearTimeout(adminToastTimer);
+    adminToastTimer = setTimeout(function(){ el.classList.remove('show'); }, ok ? 4500 : 12000);
+  }
+  function describeSaveError(e){
+    var code = (e && e.code) ? String(e.code) : '';
+    var msg = (e && e.message) ? String(e.message) : String(e || '');
+    if(code === 'permission-denied') return 'Permesso negato dal database (regole Firestore) — قواعد Firestore بتمنع الكتابة [permission-denied]';
+    if(code === 'unavailable' || code === 'deadline-exceeded' || /timeout/i.test(msg)) return 'Connessione assente o lenta — الاتصال بالنت ضعيف أو مقطوع [' + (code || 'timeout') + ']';
+    if(code === 'resource-exhausted') return 'Limite del database raggiunto — تم تجاوز حد قاعدة البيانات [resource-exhausted]';
+    if(code === 'invalid-argument' || /exceeds the maximum|too large|size/i.test(msg)) return 'Dati troppo grandi (foto troppo pesanti?) — البيانات كبيرة (الصور تقيلة) [' + (code || 'size') + ']';
+    return (code ? '[' + code + '] ' : '') + msg.slice(0, 220);
+  }
+  function withTimeout(promise, ms){
+    return new Promise(function(resolve, reject){
+      var t = setTimeout(function(){ reject({code: 'deadline-exceeded', message: 'timeout'}); }, ms);
+      promise.then(function(v){ clearTimeout(t); resolve(v); }, function(err){ clearTimeout(t); reject(err); });
+    });
+  }
   var EXC_GROUP_LABELS = ['Il Cairo e dintorni','Il Fayyum','Alessandria','Il grande deserto occidentale','Luxor','Sohag','Assuan e Abu Simbel','Sinai e Mar Rosso'];
   var reduceMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
 
@@ -3844,7 +3883,9 @@ var programDetails = {
       badge: row.querySelector('.dep-badge').value.trim(),
       image: row.dataset.image || ''
     };
-    try{ await contentDb.collection('departures').doc(id).set(data); }catch(e){}
+    var depOk = true;
+    try{ await withTimeout(contentDb.collection('departures').doc(id).set(data), 20000); }catch(e){ depOk = false; adminNotify(false, 'NON salvato (partenza).', 'لم يتم الحفظ (الرحلة).', describeSaveError(e)); }
+    if(depOk) adminNotify(true, 'Partenza salvata.', 'تم حفظ الرحلة.');
     var docs = await loadDepartures();
     renderDepAdminList(docs);
     renderPublicDepartures(docs);
@@ -3852,7 +3893,9 @@ var programDetails = {
   async function deleteDepRow(row){
     if(!contentDb) return;
     var id = row.dataset.id;
-    try{ await contentDb.collection('departures').doc(id).delete(); }catch(e){}
+    var depDelOk = true;
+    try{ await withTimeout(contentDb.collection('departures').doc(id).delete(), 20000); }catch(e){ depDelOk = false; adminNotify(false, 'NON eliminata (partenza).', 'لم يتم حذف الرحلة.', describeSaveError(e)); }
+    if(depDelOk) adminNotify(true, 'Partenza eliminata.', 'تم حذف الرحلة.');
     var docs = await loadDepartures();
     renderDepAdminList(docs);
     renderPublicDepartures(docs);
@@ -3873,7 +3916,7 @@ var programDetails = {
       if(imageFileInput && imageFileInput.files && imageFileInput.files[0]){
         image = await readImageCompressed(imageFileInput.files[0], 900, 0.72);
       }
-      try{ await contentDb.collection('departures').add({program:program, date:date, note:note, badge:badge, image:image}); }catch(e){}
+      try{ await withTimeout(contentDb.collection('departures').add({program:program, date:date, note:note, badge:badge, image:image}), 20000); adminNotify(true, 'Partenza aggiunta.', 'تمت إضافة الرحلة.'); }catch(e){ adminNotify(false, 'NON aggiunta (partenza).', 'لم تتم إضافة الرحلة.', describeSaveError(e)); }
       document.getElementById('depAddDate').value = '';
       document.getElementById('depAddNote').value = '';
       document.getElementById('depAddBadge').value = 'Offerta speciale';
@@ -3974,16 +4017,13 @@ var programDetails = {
     if(!contentDb) return;
     try{
       var mainSnap = await contentDb.collection('programs').get();
-      var daysSnap = await contentDb.collectionGroup('days').get();
-      var photosSnap = await contentDb.collectionGroup('photos').get();
+      var subs = await Promise.all(mainSnap.docs.map(function(doc){
+        return Promise.all([doc.ref.collection('days').get(), doc.ref.collection('photos').get()]);
+      }));
       var daysByProg = {}, photosByProg = {};
-      daysSnap.docs.forEach(function(d){
-        var pname = d.ref.parent.parent.id;
-        (daysByProg[pname] = daysByProg[pname] || []).push(Object.assign({_order: d.data().order || 0}, d.data()));
-      });
-      photosSnap.docs.forEach(function(d){
-        var pname = d.ref.parent.parent.id;
-        (photosByProg[pname] = photosByProg[pname] || []).push(Object.assign({_order: d.data().order || 0}, d.data()));
+      mainSnap.docs.forEach(function(doc, idx){
+        daysByProg[doc.id] = subs[idx][0].docs.map(function(d){ return Object.assign({_order: d.data().order || 0}, d.data()); });
+        photosByProg[doc.id] = subs[idx][1].docs.map(function(d){ return Object.assign({_order: d.data().order || 0}, d.data()); });
       });
       mainSnap.docs.forEach(function(doc){
         var name = doc.id;
@@ -4004,7 +4044,8 @@ var programDetails = {
           documents: v.documents || [], notes: v.notes || []
         };
       });
-    }catch(e){ return; }
+    }catch(e){ programsLoadError = e; try{ console.warn('programs load failed', e); }catch(_){} return; }
+    programsLoadError = null;
     renderNewProgramCards();
     refreshCardsFromOverrides();
     buildProgramIndex();
@@ -4143,7 +4184,6 @@ var programDetails = {
       '<div class="prog-save-bar">' +
         '<button type="button" class="btn btn-primary" id="progSaveBtn">Salva programma</button>' +
         (progDraft.existing ? '<button type="button" class="btn btn-ghost" id="progDeleteBtn" style="color:#C0392B;">' + (progDraft.isNewProgram ? 'Elimina programma' : 'Ripristina versione originale') + '</button>' : '') +
-        '<span class="prog-save-msg" id="progSaveMsg">Salvato ✓ — le modifiche sono già live sul sito.</span>' +
       '</div>' +
       '</div>';
 
@@ -4190,11 +4230,12 @@ var programDetails = {
 
   async function saveProgramDraft(){
     if(!progDraft) return;
-    if(!contentDb){ alert('Salvataggio non disponibile: controlla la connessione internet e ricarica la pagina.'); return; }
+    if(!contentDb){ adminNotify(false, 'Non salvato: database non raggiungibile. Controlla la connessione e ricarica la pagina.', 'لم يتم الحفظ: مفيش اتصال بقاعدة البيانات. اتأكد من النت وأعد تحميل الصفحة.'); return; }
     var name = progDraft.isNewProgram ? document.getElementById('progNameInput').value.trim() : progDraft.name;
-    if(!name){ alert('Inserisci il nome del programma.'); return; }
+    if(!name){ adminNotify(false, 'Non salvato: inserisci il nome del programma.', 'لم يتم الحفظ: اكتب اسم البرنامج.'); return; }
+    if(/\//.test(name) || name === '.' || name === '..' || /^__.*__$/.test(name)){ adminNotify(false, 'Non salvato: il nome non può contenere "/" .', 'لم يتم الحفظ: اسم البرنامج مينفعش يحتوي على علامة /'); return; }
     if(progDraft.isNewProgram && (programDetails[name] || programOverrides[name])){
-      alert('Esiste già un programma con questo nome.'); return;
+      adminNotify(false, 'Non salvato: esiste già un programma con questo nome.', 'لم يتم الحفظ: فيه برنامج بنفس الاسم بالفعل.'); return;
     }
     var tag = document.getElementById('progTag').value.trim();
     var subtitle = document.getElementById('progSubtitle').value.trim();
@@ -4208,8 +4249,8 @@ var programDetails = {
     var childDiscounts = linesToArr(document.getElementById('progChildDiscounts').value);
     var documents = linesToArr(document.getElementById('progDocuments').value);
     var notes = linesToArr(document.getElementById('progNotes').value);
-    var type = progDraft.isNewProgram ? document.getElementById('progType').value : progDraft.type;
-    var groupLabel = type === 'excursion' ? (progDraft.isNewProgram ? document.getElementById('progGroup').value : progDraft.groupLabel) : '';
+    var type = progDraft.isNewProgram ? document.getElementById('progType').value : (progDraft.type || 'package');
+    var groupLabel = type === 'excursion' ? (progDraft.isNewProgram ? document.getElementById('progGroup').value : (progDraft.groupLabel || '')) : '';
     var dataId = progDraft.dataId || ('newprog_' + Math.random().toString(36).slice(2, 9));
     var isNewFlag = !!progDraft.isNewProgram;
 
@@ -4219,46 +4260,64 @@ var programDetails = {
       type: type, groupLabel: groupLabel, dataId: dataId, isNew: isNewFlag,
       included: included, excluded: excluded, childDiscounts: childDiscounts, documents: documents, notes: notes
     };
+
+    var saveBtn = document.getElementById('progSaveBtn');
+    var oldLabel = saveBtn ? saveBtn.textContent : '';
+    if(saveBtn){ saveBtn.disabled = true; saveBtn.textContent = 'Salvataggio in corso…'; }
+    function restoreBtn(){ if(saveBtn){ saveBtn.disabled = false; saveBtn.textContent = oldLabel; } }
+
     try{
+      if((mainData.coverImage || '').length > 900000) throw {code: 'invalid-argument', message: 'Cover image too large'};
+      for(var pi = 0; pi < progDraft.photos.length; pi++){
+        if(((progDraft.photos[pi].data) || '').length > 950000) throw {code: 'invalid-argument', message: 'Photo ' + (pi + 1) + ' too large'};
+      }
       var progRef = contentDb.collection('programs').doc(name);
-      await progRef.set(mainData);
-      var daysSnap = await progRef.collection('days').get();
+      var oldSubs = await withTimeout(Promise.all([progRef.collection('days').get(), progRef.collection('photos').get()]), 20000);
       var batch = contentDb.batch();
-      daysSnap.docs.forEach(function(d){ batch.delete(d.ref); });
+      var ops = 1;
+      oldSubs[0].docs.forEach(function(d){ batch.delete(d.ref); ops++; });
+      oldSubs[1].docs.forEach(function(d){ batch.delete(d.ref); ops++; });
+      batch.set(progRef, mainData);
+      var totalSize = JSON.stringify(mainData).length;
       progDraft.days.forEach(function(day, i){
         var ref = progRef.collection('days').doc();
-        batch.set(ref, {order: i, label: day.label || '', sub: day.sub || '', text: day.text || ''});
+        var dd = {order: i, label: day.label || '', sub: day.sub || '', text: day.text || ''};
+        batch.set(ref, dd); ops++; totalSize += JSON.stringify(dd).length;
       });
-      await batch.commit();
-      var photosSnap = await progRef.collection('photos').get();
-      var batch2 = contentDb.batch();
-      photosSnap.docs.forEach(function(d){ batch2.delete(d.ref); });
       progDraft.photos.forEach(function(p, i){
         var ref = progRef.collection('photos').doc();
-        batch2.set(ref, {order: i, data: p.data || '', caption: p.caption || '', position: p.position || 'center'});
+        var pd = {order: i, data: p.data || '', caption: p.caption || '', position: p.position || 'center'};
+        batch.set(ref, pd); ops++; totalSize += (pd.data.length + 200);
       });
-      await batch2.commit();
-    }catch(e){ alert('Errore nel salvataggio: controlla la connessione e riprova.'); return; }
+      if(ops > 480) throw {code: 'invalid-argument', message: 'Too many items in one save (' + ops + ')'};
+      if(totalSize > 9500000) throw {code: 'invalid-argument', message: 'Total size too large (' + Math.round(totalSize / 1048576) + ' MB): reduce the number of photos'};
+      await withTimeout(batch.commit(), 30000);
+    }catch(e){
+      restoreBtn();
+      adminNotify(false, 'NON salvato. Le modifiche non sono state registrate.', 'لم يتم الحفظ! التعديلات متسجلتش.', describeSaveError(e));
+      return;
+    }
 
-    programOverrides[name] = {
-      tag: tag, subtitle: subtitle, cardDesc: cardDesc, price: price, isPerPerson: isPerPerson,
-      promo: promo, validity: validity, coverImage: progDraft.coverImage || '',
-      type: type, groupLabel: groupLabel, dataId: dataId, isNew: isNewFlag,
-      days: progDraft.days.map(function(d){ return {label: d.label, sub: d.sub, text: d.text}; }),
-      photos: progDraft.photos.map(function(p){ return p.data; }),
-      photoCaptions: progDraft.photos.map(function(p){ return p.caption; }),
-      photoPositions: progDraft.photos.map(function(p){ return p.position || 'center'; }),
-      included: included, excluded: excluded, childDiscounts: childDiscounts, documents: documents, notes: notes
-    };
-    renderNewProgramCards();
-    refreshCardsFromOverrides();
-    buildProgramIndex();
-    populateProgramSelect();
-    populateProgEditSelect();
-    document.getElementById('progEditSelect').value = name;
-    var msg = document.getElementById('progSaveMsg');
-    if(msg){ msg.classList.add('show'); setTimeout(function(){ msg.classList.remove('show'); }, 2500); }
-    renderProgramEditor(name);
+    try{
+      programOverrides[name] = {
+        tag: tag, subtitle: subtitle, cardDesc: cardDesc, price: price, isPerPerson: isPerPerson,
+        promo: promo, validity: validity, coverImage: progDraft.coverImage || '',
+        type: type, groupLabel: groupLabel, dataId: dataId, isNew: isNewFlag,
+        days: progDraft.days.map(function(d){ return {label: d.label, sub: d.sub, text: d.text}; }),
+        photos: progDraft.photos.map(function(p){ return p.data; }),
+        photoCaptions: progDraft.photos.map(function(p){ return p.caption; }),
+        photoPositions: progDraft.photos.map(function(p){ return p.position || 'center'; }),
+        included: included, excluded: excluded, childDiscounts: childDiscounts, documents: documents, notes: notes
+      };
+      renderNewProgramCards();
+      refreshCardsFromOverrides();
+      buildProgramIndex();
+      populateProgramSelect();
+      populateProgEditSelect();
+      document.getElementById('progEditSelect').value = name;
+      renderProgramEditor(name);
+    }catch(e2){ restoreBtn(); try{ console.warn('post-save refresh failed', e2); }catch(_){} }
+    adminNotify(true, 'Salvato con successo — le modifiche sono già live sul sito.', 'تم الحفظ بنجاح — التعديلات ظاهرة على الموقع دلوقتي.');
   }
 
   async function deleteProgramOverride(){
@@ -4275,7 +4334,7 @@ var programDetails = {
       photosSnap.docs.forEach(function(d){ batch.delete(d.ref); });
       batch.delete(progRef);
       await batch.commit();
-    }catch(e){ alert("Errore durante l'eliminazione."); return; }
+    }catch(e){ adminNotify(false, "NON eseguito: errore durante l'operazione.", 'لم يتم التنفيذ: حصل خطأ أثناء الحذف/الاسترجاع.', describeSaveError(e)); return; }
 
     delete programOverrides[name];
     var el = document.querySelector('[data-detail="' + name + '"]');
@@ -4300,6 +4359,7 @@ var programDetails = {
     document.getElementById('progEditSelect').value = '';
     document.getElementById('progEditorWrap').innerHTML = '';
     progDraft = null;
+    adminNotify(true, isNewProgram ? 'Programma eliminato.' : 'Versione originale ripristinata.', isNewProgram ? 'تم حذف البرنامج.' : 'تم استرجاع النسخة الأصلية.');
   }
 
   function populateProgEditSelect(){
@@ -4399,6 +4459,7 @@ var programDetails = {
     populateProgEditSelect();
     adminPanel.classList.add('open');
     document.body.style.overflow = 'hidden';
+    if(programsLoadError) adminNotify(false, 'Impossibile leggere i programmi salvati dal database.', 'مقدرتش أقرا البرامج المحفوظة من قاعدة البيانات.', describeSaveError(programsLoadError));
   }
   document.getElementById('adminPanelClose').addEventListener('click', function(){
     adminPanel.classList.remove('open');
@@ -4407,15 +4468,16 @@ var programDetails = {
 
   document.getElementById('adminSaveBtn').addEventListener('click', async function(){
     var msg = document.getElementById('adminSaveMsg');
-    if(!contentDb){ alert('Salvataggio non disponibile: controlla la connessione internet e ricarica la pagina.'); return; }
+    if(!contentDb){ adminNotify(false, 'Non salvato: database non raggiungibile.', 'لم يتم الحفظ: مفيش اتصال بقاعدة البيانات.'); return; }
     var items = document.querySelectorAll('#adminFields .admin-item');
+    var quickFail = null;
     for(var i=0;i<items.length;i++){
       var box = items[i];
       var id = box.dataset.id;
       var title = box.querySelector('.f-title').value.trim();
       var desc = box.querySelector('.f-desc').value.trim();
       var price = box.querySelector('.f-price').value.trim();
-      try{ await contentDb.collection('content').doc(id).set({title:title, desc:desc, price:price}); }catch(e){}
+      try{ await withTimeout(contentDb.collection('content').doc(id).set({title:title, desc:desc, price:price}), 20000); }catch(e){ quickFail = quickFail || e; continue; }
       var el = document.querySelector('[data-id="' + id + '"]');
       if(el){
         var f = getFields(el);
@@ -4426,8 +4488,13 @@ var programDetails = {
     }
     buildProgramIndex();
     populateProgramSelect();
+    if(quickFail){
+      adminNotify(false, 'NON salvato del tutto: alcune modifiche non sono state registrate.', 'لم يتم الحفظ بالكامل: بعض التعديلات متسجلتش.', describeSaveError(quickFail));
+      return;
+    }
     msg.classList.add('show');
     setTimeout(function(){ msg.classList.remove('show'); }, 3500);
+    adminNotify(true, 'Salvato con successo.', 'تم الحفظ بنجاح.');
   });
 })();
 </script>
